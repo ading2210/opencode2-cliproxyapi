@@ -44,12 +44,14 @@ export const pluginTesting = {
 const CHAT_PACKAGE = "@opencode/ai/providers/openai-compatible"
 // OpenCode resolves these package names from inside its own compiled bundle, not
 // from `node_modules`. Only the subpaths the bundle itself contains can be
-// imported, so Responses must use the OpenAI facade; the sibling
+// imported, so generic Responses must use the OpenAI facade; the sibling
 // `openai-compatible-responses` module (and the `openai-compatible/responses`
 // subpath) are not bundled and fail at model init with `Cannot find package
 // '@opencode/ai' imported from /$bunfs/root/chunk-*.js`.
 const RESPONSES_PACKAGE = "@opencode/ai/providers/openai/responses"
+const META_RESPONSES_PACKAGE = "@opencode/ai/providers/meta/responses"
 const MESSAGES_PACKAGE = "@opencode/ai/providers/anthropic"
+const GEMINI_PACKAGE = "@opencode/ai/providers/google"
 const ANTHROPIC_NPM = "@ai-sdk/anthropic"
 const DEFAULT_ANTHROPIC_EFFORTS = ["low", "medium", "high"] as const
 
@@ -161,6 +163,7 @@ export default Plugin.define({
           model,
           metadata,
           modelProtocols,
+          baseURL,
           server: known && !serverReasoningLevels ? { ...known, efforts: undefined } : known,
         })
       })
@@ -349,6 +352,7 @@ export function buildModel(input: {
   model: CatalogModel
   metadata: ModelMetadataCatalog
   modelProtocols?: Record<string, "chat" | "responses">
+  baseURL?: string
   /** What CLIProxyAPI knows beyond `/v1/models`. Used only without catalog metadata. */
   server?: ServerModel
 }): Model.Info {
@@ -364,13 +368,40 @@ export function buildModel(input: {
   // CLIProxyAPI lists some image-generation models as text-only; keep the
   // image-model defaults for them.
   const serverModalities = image ? undefined : server?.modalities
+  const output =
+    metadata?.modalities?.output ?? serverModalities?.output ?? (image ? ["image"] : ["text"])
+  const identity = modelIdentity(input.model.id)
   const anthropic = usesAnthropicMessages(input.model, resolved.npm)
   const protocol = anthropic
     ? undefined
     : protocolOverride(input.model.id, input.modelProtocols)
+  const museResponses = !anthropic && !image && protocol !== "chat" && /^muse-/i.test(identity)
+  const geminiNative =
+    !anthropic &&
+    !image &&
+    protocol === undefined &&
+    /^gemini-/i.test(identity) &&
+    output.length === 1 &&
+    output[0] === "text"
   const responses =
     protocol === "responses" ||
     (protocol !== "chat" && usesResponses(input.model, metadata?.family))
+  const packageName = anthropic
+    ? MESSAGES_PACKAGE
+    : geminiNative
+      ? GEMINI_PACKAGE
+      : museResponses
+        ? META_RESPONSES_PACKAGE
+        : responses
+          ? RESPONSES_PACKAGE
+          : protocol === "chat"
+            ? CHAT_PACKAGE
+            : undefined
+  const settings = geminiNative
+    ? { baseURL: (input.baseURL ?? DEFAULT_BASE_URL).replace(/\/v1$/, "/v1beta") }
+    : museResponses
+      ? { reasoningSummary: "auto" }
+      : undefined
   const efforts =
     metadata?.reasoningEfforts ??
     server?.efforts ??
@@ -386,27 +417,25 @@ export function buildModel(input: {
     ...defaults,
     name: input.model.live?.name ?? metadata?.name ?? displayName(input.model.id),
     ...(metadata?.family ? { family: Model.Family.make(metadata.family) } : {}),
-    ...(anthropic
-      ? { package: MESSAGES_PACKAGE }
-      : responses
-        ? { package: RESPONSES_PACKAGE }
-        : protocol === "chat"
-          ? { package: CHAT_PACKAGE }
-          : {}),
+    ...(packageName ? { package: packageName } : {}),
+    ...(settings ? { settings } : {}),
     capabilities: {
       tools: metadata?.toolCall ?? !image,
       input:
         metadata?.modalities?.input ??
         serverModalities?.input ??
         (image || supportsAttachments(input.model.id) ? ["text", "image"] : ["text"]),
-      output:
-        metadata?.modalities?.output ?? serverModalities?.output ?? (image ? ["image"] : ["text"]),
+      output,
     },
     ...(efforts
       ? {
           variants: efforts.map((effort) => ({
             id: Model.VariantID.make(effort),
-            settings: anthropic ? anthropicEffort(effort) : { reasoningEffort: effort },
+            settings: anthropic
+              ? anthropicEffort(effort)
+              : geminiNative
+                ? { thinkingConfig: { thinkingLevel: effort } }
+                : { reasoningEffort: effort },
           })),
         }
       : {}),
@@ -470,7 +499,11 @@ export function resolveLimit(input: {
 }
 
 export function usesAnthropicMessages(model: CatalogModel, npm?: string) {
-  return npm === ANTHROPIC_NPM || model.ownedBy === "anthropic"
+  return (
+    npm === ANTHROPIC_NPM ||
+    model.ownedBy === "anthropic" ||
+    (model.ownedBy === undefined && /^claude-/i.test(modelIdentity(model.id)))
+  )
 }
 
 /**
@@ -523,7 +556,7 @@ function resolveMetadata(
 
   for (const provider of Object.values(catalog)) {
     const metadata = provider.models[model.id]
-    if (metadata) return { metadata }
+    if (metadata) return { metadata, npm: model.ownedBy === undefined ? metadata.npm : undefined }
   }
 
   return { npm: owner?.npm }
@@ -781,7 +814,7 @@ function displayName(modelID: string) {
 }
 
 function isImageModel(modelID: string) {
-  return /(?:^|-)image(?:-|$)/i.test(modelID)
+  return /(?:^|-)image(?:-|$)/i.test(modelID) || /^gemini-nano-banana(?:-|$)/i.test(modelIdentity(modelID))
 }
 
 function supportsAttachments(modelID: string) {

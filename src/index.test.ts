@@ -709,14 +709,50 @@ describe("buildModel", () => {
     ] as Model.Info["variants"])
   })
 
-  test("defaults Claude models without metadata to the messages package", () => {
+  test("defaults ownerless Claude models to the messages package", () => {
     const model = buildModel({
       providerID,
-      model: { id: "claude-opus-5", ownedBy: "anthropic" },
+      model: { id: "proxy/claude-opus-5" },
       metadata: {},
     })
     expect(model.package).toBe("@opencode/ai/providers/anthropic")
     expect(model.variants.map((variant) => variant.id)).toEqual(["low", "medium", "high"])
+  })
+
+  test("uses per-model provider metadata only when the CLIProxyAPI owner is unknown", () => {
+    const id = "custom-messages"
+    const metadata = { acme: { models: { [id]: { npm: "@ai-sdk/anthropic" } } } }
+    expect(buildModel({ providerID, model: { id }, metadata }).package).toBe(
+      "@opencode/ai/providers/anthropic",
+    )
+    expect(buildModel({ providerID, model: { id, ownedBy: "proxy" }, metadata }).package).toBeUndefined()
+  })
+
+  test("honors Gemini and Muse protocol overrides", () => {
+    const gemini = "gemini-4-hydrogen-xhigh"
+    const muse = "muse-spark-1.3-contributor"
+    for (const id of [gemini, muse]) {
+      const chat = buildModel({
+        providerID,
+        model: { id: `proxy/${id}` },
+        metadata: {},
+        modelProtocols: { [id]: "chat" },
+        server: { efforts: ["high"] },
+      })
+      expect(chat.package).toBe("@opencode/ai/providers/openai-compatible")
+      expect(chat.settings?.reasoningSummary).toBeUndefined()
+      expect(chat.variants[0]?.settings).toEqual({ reasoningEffort: "high" })
+    }
+    const responses = buildModel({
+      providerID,
+      model: { id: gemini },
+      metadata: {},
+      modelProtocols: { [gemini]: "responses" },
+      server: { efforts: ["high"] },
+    })
+    expect(responses.package).toBe("@opencode/ai/providers/openai/responses")
+    expect(responses.settings?.baseURL).toBeUndefined()
+    expect(responses.variants[0]?.settings).toEqual({ reasoningEffort: "high" })
   })
 
   test("routes current OpenAI families through the responses package", () => {
@@ -851,18 +887,25 @@ describe("buildModel", () => {
   })
 
   test("infers capabilities for models missing from the metadata catalog", () => {
-    const image = buildModel({
-      providerID,
-      model: { id: "gemini-3.1-flash-image" },
-      metadata: {},
-    })
+    for (const id of ["gemini-3.1-flash-image", "gemini-nano-banana-2.1", "meta/muse-image"]) {
+      const image = buildModel({
+        providerID,
+        model: { id },
+        metadata: {},
+        server: { modalities: { output: ["text"] } },
+      })
+      expect(image.package).toBeUndefined()
+      expect(image.capabilities).toEqual({ tools: false, input: ["text", "image"], output: ["image"] })
+    }
 
-    expect(image.name).toBe("Gemini 3.1 Flash Image")
-    expect(image.capabilities).toEqual({
-      tools: false,
-      input: ["text", "image"],
-      output: ["image"],
+    const declaredImage = buildModel({
+      providerID,
+      model: { id: "gemini-custom" },
+      metadata: {},
+      server: { modalities: { output: ["image"] } },
     })
+    expect(declaredImage.package).toBeUndefined()
+    expect(declaredImage.capabilities.output).toEqual(["image"])
 
     const text = buildModel({ providerID, model: { id: "qwen3-coder" }, metadata: {} })
     expect(text.capabilities).toEqual({ tools: true, input: ["text"], output: ["text"] })
@@ -1147,6 +1190,10 @@ describe("plugin live metadata", () => {
 })
 
 describe("plugin server metadata", () => {
+  const geminiID = "gemini-4-hydrogen-xhigh"
+  const museID = "muse-wonder-full-1.0-contributor"
+  const geminiEfforts = ["minimal", "low", "medium", "high"]
+  const museEfforts = ["minimal", "low", "medium", "high", "xhigh", "max"]
   const plain = {
     object: "list",
     data: [
@@ -1155,6 +1202,8 @@ describe("plugin server metadata", () => {
       { id: "OpenRouter/qwen/qwen3-8b", object: "model", owned_by: "OpenRouter" },
       { id: "gpt-5.6-terra", object: "model", owned_by: "acme" },
       { id: "NewLlama/qwen3:8b", object: "model", owned_by: "ollama", context_length: 32_768 },
+      { id: geminiID, object: "model", owned_by: "google" },
+      { id: museID, object: "model", owned_by: "meta" },
     ],
   }
   const compat = levels("low", "medium", "high")
@@ -1170,6 +1219,8 @@ describe("plugin server metadata", () => {
       { slug: "OpenRouter/qwen/qwen3-8b", context_window: 272_000, supported_reasoning_levels: compat },
       { slug: "gpt-5.6-terra", context_window: 1_000_000, supported_reasoning_levels: template },
       { slug: "NewLlama/qwen3:8b", context_window: 272_000, supported_reasoning_levels: template },
+      { slug: geminiID, supported_reasoning_levels: levels(...geminiEfforts) },
+      { slug: museID, supported_reasoning_levels: levels(...museEfforts) },
     ],
   })
   const gemini = {
@@ -1182,6 +1233,7 @@ describe("plugin server metadata", () => {
       },
       { name: "models/OpenRouter/qwen/qwen3-32b" },
       { name: "models/gpt-5.6-terra", supportedInputModalities: ["text"] },
+      { name: `models/${geminiID}`, supportedOutputModalities: ["text"] },
     ],
   }
   const metadataCatalog = {
@@ -1217,7 +1269,8 @@ describe("plugin server metadata", () => {
     serve({ metadataURL })
 
     try {
-      const { ctx, registered } = context({ baseURL: uniqueBaseURL(), modelMetadataURL: metadataURL })
+      const baseURL = `${uniqueBaseURL()}/proxy`
+      const { ctx, registered } = context({ baseURL, modelMetadataURL: metadataURL })
       await plugin.setup(ctx)
       await pluginTesting.settled
 
@@ -1235,6 +1288,20 @@ describe("plugin server metadata", () => {
       expect(byID["gpt-5.6-terra"]?.limit).toEqual({ context: 400_000, output: 128_000 })
       expect(byID["NewLlama/qwen3:8b"]?.limit).toEqual({ context: 32_768, output: 8_192 })
       expect(byID["NewLlama/qwen3:8b"]?.variants).toEqual(defaults.variants)
+
+      expect(byID[geminiID]?.package).toBe("@opencode/ai/providers/google")
+      expect(byID[geminiID]?.settings?.baseURL).toBe(`${baseURL}/v1beta`)
+      expect(byID[geminiID]?.variants).toEqual(
+        geminiEfforts.map((effort) => ({
+          id: effort,
+          settings: { thinkingConfig: { thinkingLevel: effort } },
+        })),
+      )
+      expect(byID[museID]?.package).toBe("@opencode/ai/providers/meta/responses")
+      expect(byID[museID]?.settings).toMatchObject({ reasoningSummary: "auto" })
+      expect(byID[museID]?.variants).toEqual(
+        museEfforts.map((effort) => ({ id: effort, settings: { reasoningEffort: effort } })),
+      )
     } finally {
       await restoreFetch(originalFetch)
     }
@@ -1284,10 +1351,13 @@ describe("plugin server metadata", () => {
       await plugin.setup(ctx)
       await pluginTesting.settled
 
-      const local = models(registered)["llama-cpp/qwen4-35b-a3b"]
+      const byID = models(registered)
+      const local = byID["llama-cpp/qwen4-35b-a3b"]
       expect(local?.limit?.context).toBe(121_072)
       expect(local?.capabilities.input).toEqual(["text", "image"])
       expect(local?.variants).toEqual(defaults.variants)
+      expect(byID[geminiID]?.variants).toEqual(defaults.variants)
+      expect(byID[museID]?.variants).toEqual(defaults.variants)
     } finally {
       await restoreFetch(originalFetch)
     }

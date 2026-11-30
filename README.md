@@ -21,10 +21,11 @@ request can delay plugin activation. Deployment limits that the CLIProxyAPI
 server itself reports take precedence (see
 [Live model metadata](#live-model-metadata)). No model IDs are hard-coded.
 
-Claude models owned by Anthropic use OpenCode's Anthropic Messages runtime
-against CLIProxyAPI's `/v1/messages` endpoint, including thinking/effort
-variants. Everything else uses OpenAI-compatible `/v1/chat/completions` (or
-`/v1/responses` when `protocol` is `responses`).
+Anthropic-owned and ownerless Claude models use Messages at `/v1/messages`.
+Text Gemini models use Google's native API at `/v1beta`, and Muse text models
+use Meta's Responses runtime at `/v1/responses`. Codex, current GPT, and Grok
+models also use `/v1/responses`. Other models inherit the configured default
+protocol.
 
 ## Quick start
 
@@ -87,7 +88,7 @@ pick up changes immediately.
 | `apiKey` | `CLIPROXY_API_KEY` | CLIProxyAPI key |
 | `providerID` | `cliproxyapi` | ID used in `provider/model` names |
 | `providerName` | `CLIProxyAPI` | Name displayed in the model picker |
-| `protocol` | `chat` | Default protocol for models that do not select their own. `chat` uses `/chat/completions`; `responses` uses `/responses`. Claude models use `/v1/messages`. Codex, current GPT families (GPT-5 and newer, including prefixed IDs such as `Copilot/gpt-5.3-codex`), and Grok families (`grok-4.7` and other `grok-*` IDs, including prefixed IDs such as `OpenRouter/x-ai/grok-4.7`) use `/responses`. Older GPT chat families, Ollama models such as `NewLlama/...`, and other plugin-provided models stay on chat completions. This option does not change those selections. |
+| `protocol` | `chat` | Default protocol for models that do not select their own. `chat` uses `/chat/completions`; `responses` uses `/responses`. This option does not change the native routing for Claude, text Gemini and Muse, or Responses routing for Codex, current GPT families (GPT-5 and newer), and Grok. These rules also apply to prefixed IDs such as `Copilot/gpt-5.3-codex`. |
 | `modelProtocols` | none | Per-model protocol override. Keys are catalog IDs, or the ID after the last `/`, with surrounding whitespace ignored. `"grok-4.7": "chat"` sends that model, and prefixed copies of it, to chat completions even when the provider default is `responses`; `"some-model": "responses"` forces the Responses API. Claude models stay on `/v1/messages`. Unknown values are ignored. |
 | `modelMetadataURL` | `https://models.dev/api.json` | Dynamic model metadata. Set to `false` to disable enrichment and use only inferred defaults. |
 | `discoveryTimeoutMs` | `10000` | CLIProxyAPI model-discovery timeout. Also bounds the optional, non-blocking metadata request. |
@@ -208,7 +209,7 @@ the background:
 | Source | Field | OpenCode field |
 | --- | --- | --- |
 | Codex-client catalog, `/v1/models?client_version=cpa` | `context_window` | `limit.context` |
-| Codex-client catalog | `supported_reasoning_levels` | `variants`, one per level, setting `reasoningEffort` |
+| Codex-client catalog | `supported_reasoning_levels` | `variants`, one per level, with protocol-specific thinking settings |
 | Gemini model list, `/v1beta/models` | `supportedInputModalities`, `supportedOutputModalities` | `capabilities.input`, `capabilities.output` |
 
 This metadata applies only to a model without models.dev metadata, so catalog
