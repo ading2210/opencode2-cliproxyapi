@@ -9,9 +9,7 @@
       "DOM"
     ],
     "rootDir": "src",
-    "outDir": "dist",
     "strict": true,
-    "declaration": true,
     "skipLibCheck": true,
     "noUncheckedIndexedAccess": true
   },

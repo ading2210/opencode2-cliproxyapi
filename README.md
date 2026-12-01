@@ -320,10 +320,10 @@ bun install
 bun run check
 ```
 
-The repository's `opencode.json` loads the local build for integration testing:
+The repository's `opencode.json` loads the local source for integration testing
+(no build step — the package entrypoint is `./src/index.ts`):
 
 ```bash
-bun run build
 export CLIPROXY_BASE_URL="http://your-server:8317"
 export CLIPROXY_API_KEY="your-cli-proxy-api-key"
 opencode
